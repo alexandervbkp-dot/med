@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Журнал лекарств</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#1f6f5c">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f4f7f6; --card: #ffffff; --ink: #16231f; --muted: #5a6c67;
+  --line: #d6e0dd; --accent: #1f6f5c; --soft: #dcefe9; --warn: #a33a1f;
+  box-sizing: border-box;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1816; --card: #172321; --ink: #e8f0ed; --muted: #9bb0aa;
+    --line: #2a3b37; --accent: #5cc4a6; --soft: #1d3a33; --warn: #ff9b80;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.5 "Segoe UI", system-ui, sans-serif; }
+main { max-width: 38rem; margin: 0 auto; padding: 1rem; }
+h1 { font-size: 1.4rem; margin: .5rem 0 .75rem; }
+h2 { font-size: 1.15rem; margin: 1.25rem 0 .5rem; }
+h3 { font-size: 1rem; margin: 1rem 0 .4rem; color: var(--muted); }
+.note { color: var(--muted); font-size: .9rem; }
+nav { display: flex; gap: .4rem; flex-wrap: wrap; margin-bottom: .5rem; }
+nav button { flex: 1 1 auto; padding: .5rem .6rem; }
+button, input, select { font: inherit; color: var(--ink); }
+button { padding: .55rem 1rem; border-radius: .6rem; border: 1px solid var(--line); background: var(--card); cursor: pointer; }
+button[aria-current="true"], button.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); font-weight: 600; }
+button.danger { color: var(--warn); }
+input, select { width: 100%; padding: .55rem .7rem; border-radius: .6rem; border: 1px solid var(--line); background: var(--card); margin: .2rem 0 .6rem; }
+label.f, p.f { font-size: .9rem; color: var(--muted); display: block; margin: 0; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: .8rem; padding: .2rem .9rem; }
+.row { display: flex; align-items: center; gap: .75rem; padding: .65rem 0; border-bottom: 1px solid var(--line); }
+.row:last-child { border-bottom: 0; }
+.row input[type=checkbox] { width: 1.5rem; height: 1.5rem; margin: 0; flex: none; accent-color: var(--accent); }
+.row select { width: auto; margin: 0; }
+.row .grow { flex: 1; min-width: 0; }
+.row label.grow { display: flex; align-items: center; gap: .6rem; }
+small { color: var(--muted); display: block; }
+.wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: .55rem .4rem; border-bottom: 1px solid var(--line); text-align: center; }
+th:first-child, td:first-child { text-align: left; }
+tr:last-child td { border-bottom: 0; }
+.tag { background: var(--soft); border-radius: 1rem; padding: .1rem .6rem; font-size: .85rem; white-space: nowrap; }
+.bar { height: .5rem; background: var(--soft); border-radius: .5rem; overflow: hidden; width: 7rem; }
+.bar i { display: block; height: 100%; background: var(--accent); }
+.msg { min-height: 1.4rem; color: var(--warn); font-size: .9rem; margin: .4rem 0; }
+button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Журнал лекарств</h1>
+  <p class="msg" id="warn"></p>
+  <nav id="nav">
+    <button data-tab="today">Сегодня</button>
+    <button data-tab="meds">Лекарства</button>
+    <button data-tab="plan">График</button>
+    <button data-tab="hist">История</button>
+    <button data-tab="vitals">Показатели</button>
+    <button data-tab="data">Данные</button>
+  </nav>
+  <section id="view"></section>
+  <p class="note">Программа ведёт записи и ничего не советует: дозы и схемы определяет врач. Данные хранятся только на этом устройстве.</p>
+</main>
+
+<script>
+// Данные: лекарства, отметки о приёме и показатели. Всё лежит в браузере устройства.
+const KEY = "med-pwa-v1";
+const SL = [["m", "Утро"], ["l", "Обед"], ["e", "Вечер"]];   // три интервала дня
+const WH = { b: "до еды", a: "после еды" };                  // подынтервал
+let S = { meds: [], log: {}, vitals: [] };
+try { const r = localStorage.getItem(KEY); if (r) S = Object.assign(S, JSON.parse(r)); } catch (e) {}
+try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
+
+let tab = "today", armed = null, flash = "";
+const $ = (id) => document.getElementById(id);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const dayStr = (d) => d.toLocaleDateString("sv-SE");                                   // ГГГГ-ММ-ДД
+const hhmm = (ms) => new Date(ms).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(S)); $("warn").textContent = ""; }
+  catch (e) { $("warn").textContent = "Браузер не даёт сохранять данные. Записи пропадут при закрытии, сделайте копию на вкладке «Данные»."; }
+}
+
+// Все приёмы по расписанию: сначала утро, потом обед, потом вечер.
+function doses() {
+  const out = [];
+  SL.forEach(([k]) => S.meds.forEach((m) => { if (m.slots[k]) out.push({ m, k, w: m.slots[k] }); }));
+  return out;
+}
+const delBtn = (t, id) => '<button class="danger" data-act="del" data-t="' + t + '" data-id="' + id + '">' + (armed === id ? "Точно удалить?" : "Удалить") + "</button>";
+
+// 2. Экран «Сегодня»
+function vToday() {
+  const now = new Date(), d = dayStr(now), ds = doses();
+  let h = "<h2>" + now.toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" }) + "</h2>";
+  if (!ds.length) return h + '<p class="note">Лекарств пока нет. Добавьте их на вкладке «Лекарства».</p>';
+  SL.forEach(([k, label]) => {
+    const list = ds.filter((x) => x.k === k);
+    if (!list.length) return;
+    h += "<h3>" + label + '</h3><div class="card">' + list.map(({ m, w }) => {
+      const key = d + "|" + m.id + "|" + k, rec = S.log[key];
+      return '<label class="row"><input type="checkbox" data-act="tick" data-key="' + key + '" data-id="' + m.id + '" data-k="' + k + '"' + (rec ? " checked" : "") +
+        '><span class="grow"><b>' + esc(m.name) + "</b> " + esc(m.dose) + "<small>" + WH[w] + (rec ? " · принято в " + hhmm(rec.at) : "") + "</small></span></label>";
+    }).join("") + "</div>";
+  });
+  return h;
+}
+
+// 1. Список лекарств: название и доза, плюс когда принимать
+function vMeds() {
+  let h = '<h2>Добавить лекарство</h2><label class="f">Название<input id="mn"></label>' +
+    '<label class="f">Доза, например 500 мг или 1 таблетка<input id="md"></label><p class="f">Когда принимать</p>' +
+    SL.map(([k, l]) => '<div class="row"><label class="grow"><input type="checkbox" id="c_' + k + '">' + l + '</label><select id="w_' + k +
+      '"><option value="b">до еды</option><option value="a">после еды</option></select></div>').join("") +
+    '<button class="primary" data-act="addmed">Добавить</button><p class="msg">' + esc(flash) + "</p>";
+  if (S.meds.length) h += '<h2>Мои лекарства</h2><div class="card">' + S.meds.map((m) =>
+    '<div class="row"><span class="grow"><b>' + esc(m.name) + "</b> " + esc(m.dose) + "<small>" +
+    (SL.filter(([k]) => m.slots[k]).map(([k, l]) => l + ", " + WH[m.slots[k]]).join(" · ") || "время не выбрано") + "</small></span>" + delBtn("med", m.id) + "</div>").join("") + "</div>";
+  flash = ""; return h;
+}
+
+// 5. График приёма: лекарства по строкам, три интервала дня по столбцам
+function vPlan() {
+  if (!S.meds.length) return '<h2>График приёма</h2><p class="note">Сначала добавьте лекарства.</p>';
+  let h = '<h2>График приёма</h2><div class="card wrap"><table><thead><tr><th>Лекарство</th>' + SL.map((s) => "<th>" + s[1] + "</th>").join("") + "</tr></thead><tbody>" +
+    S.meds.map((m) => "<tr><td><b>" + esc(m.name) + "</b><small>" + esc(m.dose) + "</small></td>" +
+      SL.map(([k]) => "<td>" + (m.slots[k] ? '<span class="tag">' + WH[m.slots[k]] + "</span>" : "—") + "</td>").join("") + "</tr>").join("") + "</tbody></table></div>";
+  const n = doses().length;
+  h += '<h2>Последние 7 дней</h2><div class="card">';
+  for (let i = 0; i < 7; i++) {
+    const dt = new Date(); dt.setDate(dt.getDate() - i);
+    const ds = dayStr(dt), t = Object.keys(S.log).filter((k) => k.startsWith(ds + "|")).length;
+    h += '<div class="row"><span class="grow">' + dt.toLocaleDateString("ru-RU", { weekday: "short", day: "numeric", month: "long" }) +
+      '</span><div class="bar"><i style="width:' + (n ? Math.min(100, t / n * 100) : 0) + '%"></i></div><b>' + t + " из " + n + "</b></div>";
+  }
+  return h + "</div>";
+}
+
+// 3. История: что и когда принималось
+function vHist() {
+  const e = Object.values(S.log).sort((a, b) => b.at - a.at).slice(0, 300);
+  if (!e.length) return '<h2>История приёма</h2><p class="note">Пока нет отметок о приёме.</p>';
+  let h = "<h2>История приёма</h2>", cur = "";
+  e.forEach((r) => {
+    const d = new Date(r.at), ds = dayStr(d);
+    if (ds !== cur) {
+      if (cur) h += "</div>";
+      cur = ds;
+      h += "<h3>" + d.toLocaleDateString("ru-RU", { weekday: "short", day: "numeric", month: "long", year: "numeric" }) + '</h3><div class="card">';
+    }
+    h += '<div class="row"><b>' + hhmm(r.at) + '</b><span class="grow">' + esc(r.n) + " " + esc(r.d) + "<small>" +
+      SL.find((s) => s[0] === r.s)[1] + ", " + WH[r.w] + "</small></span></div>";
+  });
+  return h + "</div>";
+}
+
+// 4. Показатели: дата, вес, давление, пульс, сахар
+function vVitals() {
+  let h = '<h2>Новая запись</h2><label class="f">Дата<input type="date" id="vd" value="' + dayStr(new Date()) + '"></label>' +
+    '<label class="f">Вес, кг<input id="vw" inputmode="decimal"></label><label class="f">Давление, например 120/80<input id="vb"></label>' +
+    '<label class="f">Пульс, уд/мин<input id="vh" inputmode="numeric"></label><label class="f">Сахар, ммоль/л<input id="vs" inputmode="decimal"></label>' +
+    '<button class="primary" data-act="addvit">Записать</button><p class="msg">' + esc(flash) + "</p>";
+  const list = S.vitals.slice().sort((a, b) => b.d.localeCompare(a.d) || b.id.localeCompare(a.id)).slice(0, 60);
+  if (list.length) h += "<h2>Записи</h2><div class=\"card\">" + list.map((v) => {
+    const p = [];
+    if (v.w) p.push("Вес " + v.w + " кг");
+    if (v.b) p.push("Давление " + v.b);
+    if (v.h) p.push("Пульс " + v.h);
+    if (v.s) p.push("Сахар " + v.s);
+    return '<div class="row"><span class="grow"><b>' + new Date(v.d + "T00:00").toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" }) +
+      "</b><small>" + p.join(" · ") + "</small></span>" + delBtn("vit", v.id) + "</div>";
+  }).join("") + "</div>";
+  flash = ""; return h;
+}
+
+function vData() {
+  return '<h2>Резервная копия</h2><p class="note">Если очистить данные браузера, записи исчезнут. Скачивайте копию время от времени.</p>' +
+    '<button class="primary" data-act="exp">Скачать копию</button><h2>Восстановление</h2><input type="file" id="imf" accept=".json,application/json"><p class="msg">' + esc(flash) + "</p>";
+}
+
+function render() {
+  $("view").innerHTML = { today: vToday, meds: vMeds, plan: vPlan, hist: vHist, vitals: vVitals, data: vData }[tab]();
+  document.querySelectorAll("#nav button").forEach((b) => b.setAttribute("aria-current", b.dataset.tab === tab));
+}
+
+$("nav").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  tab = b.dataset.tab; armed = null; flash = ""; render();
+});
+
+$("view").addEventListener("change", (e) => {
+  const el = e.target;
+  if (el.dataset.act === "tick") {
+    const m = S.meds.find((x) => x.id === el.dataset.id);
+    if (el.checked && m) S.log[el.dataset.key] = { at: Date.now(), n: m.name, d: m.dose, s: el.dataset.k, w: m.slots[el.dataset.k] };
+    else delete S.log[el.dataset.key];
+    save(); render();
+  } else if (el.id === "imf" && el.files[0]) {
+    const rd = new FileReader();
+    rd.onload = () => {
+      try {
+        const d = JSON.parse(rd.result);
+        if (!Array.isArray(d.meds) || !Array.isArray(d.vitals) || typeof d.log !== "object") throw 0;
+        S = { meds: d.meds, log: d.log, vitals: d.vitals }; save(); flash = "Данные восстановлены.";
+      } catch (err) { flash = "Не удалось прочитать файл."; }
+      render();
+    };
+    rd.readAsText(el.files[0]);
+  }
+});
+
+$("view").addEventListener("click", (e) => {
+  const b = e.target.closest("button"); if (!b) return;
+  const a = b.dataset.act, say = (t) => { flash = t; render(); };
+  if (a === "addmed") {
+    const name = $("mn").value.trim(), slots = {};
+    SL.forEach(([k]) => { slots[k] = $("c_" + k).checked ? $("w_" + k).value : null; });
+    if (!name) return say("Введите название.");
+    if (!SL.some(([k]) => slots[k])) return say("Выберите хотя бы один интервал приёма.");
+    S.meds.push({ id: uid(), name, dose: $("md").value.trim(), slots });
+    save(); render();
+  } else if (a === "addvit") {
+    const g = (id) => $(id).value.trim().replace(",", "."), d = $("vd").value;
+    const v = { id: uid(), d, w: g("vw"), b: g("vb"), h: g("vh"), s: g("vs") };
+    if (!d) return say("Выберите дату.");
+    if (!(v.w || v.b || v.h || v.s)) return say("Заполните хотя бы один показатель.");
+    if ([v.w, v.h, v.s].some((x) => x && isNaN(Number(x)))) return say("Вес, пульс и сахар нужно писать числом.");
+    if (v.b && !/^\d{2,3}\/\d{2,3}$/.test(v.b)) return say("Давление пишите так: 120/80.");
+    S.vitals.push(v); save(); render();
+  } else if (a === "del") {
+    // Удаление в два шага: первый клик спрашивает, второй удаляет. История приёма сохраняется.
+    if (armed !== b.dataset.id) { armed = b.dataset.id; return render(); }
+    if (b.dataset.t === "med") S.meds = S.meds.filter((m) => m.id !== armed);
+    else S.vitals = S.vitals.filter((v) => v.id !== armed);
+    armed = null; save(); render();
+  } else if (a === "exp") {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: "application/json" }));
+    const l = document.createElement("a");
+    l.href = url; l.download = "zhurnal-lekarstv-" + dayStr(new Date()) + ".json"; l.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+});
+
+render();
+// Офлайн-режим и установка: регистрируем сервис-воркер (работает только по HTTPS).
+if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+</script>
+</body>
+</html>
