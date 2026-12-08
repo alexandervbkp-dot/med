@@ -55,6 +55,8 @@ tr:last-child td { border-bottom: 0; }
 .bar { height: .5rem; background: var(--soft); border-radius: .5rem; overflow: hidden; width: 7rem; }
 .bar i { display: block; height: 100%; background: var(--accent); }
 .msg { min-height: 1.4rem; color: var(--warn); font-size: .9rem; margin: .4rem 0; }
+[hidden] { display: none !important; }
+#bk { display: block; width: 100%; margin: .25rem 0 .5rem; text-align: left; border-color: var(--warn); color: var(--warn); }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 </style>
 </head>
@@ -62,6 +64,7 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 <main>
   <h1>Журнал лекарств</h1>
   <p class="msg" id="warn"></p>
+  <button id="bk" hidden></button>
   <nav id="nav">
     <button data-tab="today">Сегодня</button>
     <button data-tab="meds">Лекарства</button>
@@ -81,7 +84,10 @@ const SL = [["m", "Утро"], ["l", "Обед"], ["e", "Вечер"]];   // т�
 const WH = { b: "до еды", a: "после еды" };                  // подынтервал
 let S = { meds: [], log: {}, vitals: [] };
 try { const r = localStorage.getItem(KEY); if (r) S = Object.assign(S, JSON.parse(r)); } catch (e) {}
-try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
+let persisted = false;   // подтвердил ли браузер, что не будет сам удалять данные
+try {
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().then((ok) => { persisted = ok; if (tab === "data") render(); });
+} catch (e) {}
 
 let tab = "today", armed = null, flash = "";
 const $ = (id) => document.getElementById(id);
@@ -107,7 +113,7 @@ const delBtn = (t, id) => '<button class="danger" data-act="del" data-t="' + t +
 function vToday() {
   const now = new Date(), d = dayStr(now), ds = doses();
   let h = "<h2>" + now.toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long" }) + "</h2>";
-  if (!ds.length) return h + '<p class="note">Лекарств пока нет. Добавьте их на вкладке «Лекарства».</p>';
+  if (!ds.length) return h + '<p class="note">Лекарств пока нет. Добавьте их на вкладке «Лекарства». Если записи раньше были и пропали, восстановите их из копии на вкладке «Данные».</p>';
   SL.forEach(([k, label]) => {
     const list = ds.filter((x) => x.k === k);
     if (!list.length) return;
@@ -188,13 +194,20 @@ function vVitals() {
 }
 
 function vData() {
-  return '<h2>Резервная копия</h2><p class="note">Если очистить данные браузера, записи исчезнут. Скачивайте копию время от времени.</p>' +
-    '<button class="primary" data-act="exp">Скачать копию</button><h2>Восстановление</h2><input type="file" id="imf" accept=".json,application/json"><p class="msg">' + esc(flash) + "</p>";
+  const last = S.lb ? new Date(S.lb).toLocaleDateString("ru-RU", { day: "numeric", month: "long" }) : "ещё не делалась";
+  return '<h2>Сохранность данных</h2><p class="note">Записи хранятся на этом устройстве. Защита от автоматического удаления браузером: ' + (persisted ? "включена" : "не подтверждена") +
+    '. Если вручную очистить данные сайта, записи исчезнут, поэтому главная защита это резервная копия.</p>' +
+    '<h2>Резервная копия</h2><p class="note">Последняя копия: ' + last + '. На телефоне кнопка предложит отправить файл, например, в Google Диск или «Файлы».</p>' +
+    '<button class="primary" data-act="exp">Сохранить копию</button><h2>Восстановление</h2><input type="file" id="imf" accept=".json,application/json"><p class="msg">' + esc(flash) + "</p>";
 }
 
 function render() {
   $("view").innerHTML = { today: vToday, meds: vMeds, plan: vPlan, hist: vHist, vitals: vVitals, data: vData }[tab]();
   document.querySelectorAll("#nav button").forEach((b) => b.setAttribute("aria-current", b.dataset.tab === tab));
+  const has = S.meds.length || S.vitals.length || Object.keys(S.log).length;
+  const old = !S.lb || Date.now() - S.lb > 7 * 864e5;
+  $("bk").hidden = !(has && old && tab !== "data");
+  $("bk").textContent = S.lb ? "Копия старше недели. Сохранить новую" : "Копия ещё не делалась. Сохранить сейчас";
 }
 
 $("nav").addEventListener("click", (e) => {
@@ -215,7 +228,7 @@ $("view").addEventListener("change", (e) => {
       try {
         const d = JSON.parse(rd.result);
         if (!Array.isArray(d.meds) || !Array.isArray(d.vitals) || typeof d.log !== "object") throw 0;
-        S = { meds: d.meds, log: d.log, vitals: d.vitals }; save(); flash = "Данные восстановлены.";
+        S = { meds: d.meds, log: d.log, vitals: d.vitals, lb: d.lb || 0 }; save(); flash = "Данные восстановлены.";
       } catch (err) { flash = "Не удалось прочитать файл."; }
       render();
     };
@@ -248,13 +261,22 @@ $("view").addEventListener("click", (e) => {
     else S.vitals = S.vitals.filter((v) => v.id !== armed);
     armed = null; save(); render();
   } else if (a === "exp") {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: "application/json" }));
-    const l = document.createElement("a");
-    l.href = url; l.download = "zhurnal-lekarstv-" + dayStr(new Date()) + ".json"; l.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const name = "zhurnal-lekarstv-" + dayStr(new Date()) + ".json", json = JSON.stringify(S);
+    const f = new File([json], name, { type: "application/json" });
+    const done = () => { S.lb = Date.now(); save(); flash = "Копия сохранена."; render(); };
+    if (navigator.canShare && navigator.canShare({ files: [f] })) {
+      navigator.share({ files: [f], title: name }).then(done).catch(() => {});
+    } else {
+      const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+      const l = document.createElement("a");
+      l.href = url; l.download = name; l.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      done();
+    }
   }
 });
 
+$("bk").addEventListener("click", () => { tab = "data"; render(); });
 render();
 // Офлайн-режим и установка: регистрируем сервис-воркер (работает только по HTTPS).
 if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
