@@ -56,6 +56,15 @@ tr:last-child td { border-bottom: 0; }
 .bar i { display: block; height: 100%; background: var(--accent); }
 .msg { min-height: 1.4rem; color: var(--warn); font-size: .9rem; margin: .4rem 0; }
 [hidden] { display: none !important; }
+.ph { width: 3rem; height: 3rem; object-fit: cover; border-radius: .5rem; flex: none; background: var(--soft); }
+.pv { display: flex; align-items: center; gap: .6rem; margin: .3rem 0; }
+.pv .ph { width: 5rem; height: 5rem; }
+.sr { margin: .3rem 0 .6rem; }
+.sr .g { display: flex; gap: .4rem; flex-wrap: wrap; margin-top: .3rem; }
+.sr img { width: 4.5rem; height: 4.5rem; object-fit: cover; border-radius: .5rem; border: 2px solid var(--line); cursor: pointer; }
+.ph-box { margin-bottom: .6rem; }
+label.btn { display: inline-block; padding: .55rem 1rem; border-radius: .6rem; border: 1px solid var(--line); background: var(--card); cursor: pointer; }
+.btns { display: flex; flex-direction: column; gap: .3rem; }
 #bk { display: block; width: 100%; margin: .25rem 0 .5rem; text-align: left; border-color: var(--warn); color: var(--warn); }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 </style>
@@ -120,22 +129,74 @@ function vToday() {
     h += "<h3>" + label + '</h3><div class="card">' + list.map(({ m, w }) => {
       const key = d + "|" + m.id + "|" + k, rec = S.log[key];
       return '<label class="row"><input type="checkbox" data-act="tick" data-key="' + key + '" data-id="' + m.id + '" data-k="' + k + '"' + (rec ? " checked" : "") +
-        '><span class="grow"><b>' + esc(m.name) + "</b> " + esc(m.dose) + "<small>" + WH[w] + (rec ? " · принято в " + hhmm(rec.at) : "") + "</small></span></label>";
+        '><span class="grow"><b>' + esc(m.name) + "</b> " + esc(m.dose) + "<small>" + WH[w] + (rec ? " · принято в " + hhmm(rec.at) : "") + "</small></span>" + pic(m.pill) + "</label>";
     }).join("") + "</div>";
   });
   return h;
 }
 
 // 1. Список лекарств: название и доза, плюс когда принимать
+// Фото: черновик текущей формы, режим правки и помощники.
+let draft = { box: "", pill: "" }, editId = null;
+const KIND = { box: "Фото коробки", pill: "Фото таблетки" };
+const pic = (src) => src ? '<img class="ph" src="' + esc(src) + '" alt="">' : "";
+const pv = (k) => draft[k] ? pic(draft[k]) + '<button class="danger" data-act="clr" data-k="' + k + '">Убрать</button>' : "<small>Фото нет</small>";
+const photoBlock = (k) => '<div class="ph-box"><p class="f">' + KIND[k] + '</p><div class="pv" id="pv_' + k + '">' + pv(k) + '</div><div class="sr" id="sr_' + k + '"></div>' +
+  '<label class="btn">Загрузить фото<input type="file" accept="image/*" data-pick="' + k + '" hidden></label> <button data-act="find" data-k="' + k + '">Найти в интернете</button></div>';
+
+// Уменьшаем фото до 360 px и сохраняем прямо в данные приложения.
+function setImg(k, im) {
+  const sc = Math.min(1, 360 / Math.max(im.width, im.height)), c = document.createElement("canvas");
+  c.width = Math.round(im.width * sc); c.height = Math.round(im.height * sc);
+  const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height);
+  draft[k] = c.toDataURL("image/jpeg", 0.75);
+  if ($("pv_" + k)) $("pv_" + k).innerHTML = pv(k);
+  if ($("sr_" + k)) $("sr_" + k).innerHTML = "";
+}
+function fromFile(k, f) {
+  const url = URL.createObjectURL(f), im = new Image();
+  im.onload = () => { setImg(k, im); URL.revokeObjectURL(url); };
+  im.src = url;
+}
+function useImg(k, src) {
+  const im = new Image(); im.crossOrigin = "anonymous";
+  const bad = () => { if ($("sr_" + k)) $("sr_" + k).innerHTML = "<small>Не удалось взять это фото. Выберите другое или добавьте своё.</small>"; };
+  im.onload = () => { try { setImg(k, im); } catch (e) { bad(); } };
+  im.onerror = bad;
+  im.src = src;
+}
+
+// Поиск кандидатов в Wikimedia Commons. Фото выбираете вы сами: неверная картинка таблетки опасна.
+async function find(k) {
+  const name = $("mn") ? $("mn").value.trim() : "";
+  const show = (h) => { if ($("sr_" + k)) $("sr_" + k).innerHTML = h; };
+  if (!name) return show("<small>Сначала введите название.</small>");
+  show("<small>Ищу…</small>");
+  try {
+    const q = name + (k === "box" ? " packaging box" : " tablet pill");
+    const u = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrlimit=8&prop=imageinfo&iiprop=url&iiurlwidth=240&format=json&origin=*&gsrsearch=" + encodeURIComponent(q);
+    const r = await (await fetch(u)).json();
+    const ps = Object.values((r.query && r.query.pages) || {}).filter((x) => x.imageinfo && /\.(jpe?g|png)$/i.test(x.imageinfo[0].url));
+    if (!ps.length) return show("<small>Ничего не нашлось. Добавьте фото вручную.</small>");
+    show("<small>Выберите подходящее фото. Сверяйте с настоящей упаковкой: картинки из интернета могут не совпадать.</small><div class=\"g\">" +
+      ps.slice(0, 6).map((x) => '<img crossorigin="anonymous" data-act="use" data-k="' + k + '" src="' + esc(x.imageinfo[0].thumburl || x.imageinfo[0].url) + '" alt="">').join("") + "</div>");
+  } catch (err) { show("<small>Поиск не сработал (нужен интернет). Добавьте фото вручную.</small>"); }
+}
+
+// 1. Список лекарств: название, доза, расписание и два фото
 function vMeds() {
-  let h = '<h2>Добавить лекарство</h2><label class="f">Название<input id="mn"></label>' +
-    '<label class="f">Доза, например 500 мг или 1 таблетка<input id="md"></label><p class="f">Когда принимать</p>' +
-    SL.map(([k, l]) => '<div class="row"><label class="grow"><input type="checkbox" id="c_' + k + '">' + l + '</label><select id="w_' + k +
-      '"><option value="b">до еды</option><option value="a">после еды</option></select></div>').join("") +
-    '<button class="primary" data-act="addmed">Добавить</button><p class="msg">' + esc(flash) + "</p>";
+  const e = editId && S.meds.find((m) => m.id === editId), sl = e ? e.slots : {};
+  let h = "<h2>" + (e ? "Изменить лекарство" : "Добавить лекарство") + '</h2><label class="f">Название<input id="mn" value="' + esc(e ? e.name : "") + '"></label>' +
+    '<label class="f">Доза, например 500 мг или 1 таблетка<input id="md" value="' + esc(e ? e.dose : "") + '"></label><p class="f">Когда принимать</p>' +
+    SL.map(([k, l]) => '<div class="row"><label class="grow"><input type="checkbox" id="c_' + k + '"' + (sl[k] ? " checked" : "") + ">" + l +
+      '</label><select id="w_' + k + '"><option value="b">до еды</option><option value="a"' + (sl[k] === "a" ? " selected" : "") + ">после еды</option></select></div>").join("") +
+    photoBlock("box") + photoBlock("pill") +
+    '<button class="primary" data-act="addmed">' + (e ? "Сохранить" : "Добавить") + "</button>" + (e ? ' <button data-act="cancel">Отмена</button>' : "") +
+    '<p class="msg" id="fm">' + esc(flash) + "</p>";
   if (S.meds.length) h += '<h2>Мои лекарства</h2><div class="card">' + S.meds.map((m) =>
-    '<div class="row"><span class="grow"><b>' + esc(m.name) + "</b> " + esc(m.dose) + "<small>" +
-    (SL.filter(([k]) => m.slots[k]).map(([k, l]) => l + ", " + WH[m.slots[k]]).join(" · ") || "время не выбрано") + "</small></span>" + delBtn("med", m.id) + "</div>").join("") + "</div>";
+    '<div class="row">' + pic(m.box) + pic(m.pill) + '<span class="grow"><b>' + esc(m.name) + "</b> " + esc(m.dose) + "<small>" +
+    (SL.filter(([k]) => m.slots[k]).map(([k, l]) => l + ", " + WH[m.slots[k]]).join(" · ") || "время не выбрано") +
+    '</small></span><span class="btns"><button data-act="edit" data-id="' + m.id + '">Изменить</button>' + delBtn("med", m.id) + "</span></div>").join("") + "</div>";
   flash = ""; return h;
 }
 
@@ -212,11 +273,13 @@ function render() {
 
 $("nav").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
-  tab = b.dataset.tab; armed = null; flash = ""; render();
+  tab = b.dataset.tab; armed = null; flash = ""; editId = null; draft = { box: "", pill: "" }; render();
 });
 
 $("view").addEventListener("change", (e) => {
   const el = e.target;
+  if (el.id === "mn") { ["box", "pill"].forEach((k) => { if (!draft[k]) find(k); }); return; }
+  if (el.dataset.pick) { if (el.files[0]) fromFile(el.dataset.pick, el.files[0]); el.value = ""; return; }
   if (el.dataset.act === "tick") {
     const m = S.meds.find((x) => x.id === el.dataset.id);
     if (el.checked && m) S.log[el.dataset.key] = { at: Date.now(), n: m.name, d: m.dose, s: el.dataset.k, w: m.slots[el.dataset.k] };
@@ -239,13 +302,21 @@ $("view").addEventListener("change", (e) => {
 $("view").addEventListener("click", (e) => {
   const b = e.target.closest("button"); if (!b) return;
   const a = b.dataset.act, say = (t) => { flash = t; render(); };
-  if (a === "addmed") {
+  if (a === "find") find(b.dataset.k);
+  else if (a === "clr") { draft[b.dataset.k] = ""; $("pv_" + b.dataset.k).innerHTML = pv(b.dataset.k); }
+  else if (a === "edit") {
+    const m = S.meds.find((x) => x.id === b.dataset.id);
+    if (m) { editId = m.id; draft = { box: m.box || "", pill: m.pill || "" }; flash = ""; render(); scrollTo(0, 0); }
+  } else if (a === "cancel") { editId = null; draft = { box: "", pill: "" }; render(); }
+  else if (a === "addmed") {
     const name = $("mn").value.trim(), slots = {};
     SL.forEach(([k]) => { slots[k] = $("c_" + k).checked ? $("w_" + k).value : null; });
-    if (!name) return say("Введите название.");
-    if (!SL.some(([k]) => slots[k])) return say("Выберите хотя бы один интервал приёма.");
-    S.meds.push({ id: uid(), name, dose: $("md").value.trim(), slots });
-    save(); render();
+    if (!name) return ($("fm").textContent = "Введите название.");
+    if (!SL.some(([k]) => slots[k])) return ($("fm").textContent = "Выберите хотя бы один интервал приёма.");
+    const o = { name, dose: $("md").value.trim(), slots, box: draft.box, pill: draft.pill };
+    const m0 = editId && S.meds.find((x) => x.id === editId);
+    if (m0) Object.assign(m0, o); else S.meds.push(Object.assign({ id: uid() }, o));
+    editId = null; draft = { box: "", pill: "" }; save(); render();
   } else if (a === "addvit") {
     const g = (id) => $(id).value.trim().replace(",", "."), d = $("vd").value;
     const v = { id: uid(), d, w: g("vw"), b: g("vb"), h: g("vh"), s: g("vs") };
@@ -277,6 +348,10 @@ $("view").addEventListener("click", (e) => {
 });
 
 $("bk").addEventListener("click", () => { tab = "data"; render(); });
+$("view").addEventListener("click", (e) => {
+  const t = e.target.closest("img[data-act='use']");
+  if (t) useImg(t.dataset.k, t.src);
+});
 render();
 // Офлайн-режим и установка: регистрируем сервис-воркер (работает только по HTTPS).
 if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
